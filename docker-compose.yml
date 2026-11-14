@@ -1,0 +1,48 @@
+# 在这个文件夹里敲一句就起来了（第一次要几分钟）：
+#   docker compose up -d --build
+#
+# 隔离靠的是这份配置，不靠代码写对——想给好几个人（或者好几台 Agent）各开一台，
+# 照下面这一个服务块复制改名字就行，一人一块卷、一张网：
+#   · 每人各一块卷：互相看不见对方的硬盘
+#   · 每人各一张网：互相连不上
+#   · 不挂宿主机真实的盘：宿主机上的文件，从容器里看不见
+#   · 端口只开在 127.0.0.1：局域网里别的设备连不进来，只有你自己的隧道/反代能
+#   · 限 CPU、内存、进程数：宿主机上大概率还要跑别的东西
+#
+# 钥匙在同一个文件夹的 .env 里（照 .env.example 抄一份）。多人多把时务必各不一样。
+
+# 名字钉死：不然它跟着文件夹名走，解压到别处卷的名字就变了，看起来像「硬盘没了」
+name: yan-pc
+
+services:
+  pc:
+    build: .
+    image: yan-pc
+    container_name: yan-pc
+    restart: unless-stopped
+    environment:
+      PC_OWNER: owner1          # 随便起的身份标签，/health 和 status 里看得见
+      PC_TOKEN: ${PC_TOKEN:?在 .env 里填 PC_TOKEN}
+    ports:
+      - "127.0.0.1:8701:8700"   # MCP + HTTP 接口，只听本机
+      - "127.0.0.1:6080:6080"   # 网页看虚拟屏幕（noVNC）：http://localhost:6080/vnc.html，要先 desktop start 才有画面
+    volumes:
+      - pc-home:/home/pc
+    networks: [pc-net]
+    cpus: 2
+    mem_limit: 4g       # 按宿主机实际情况调；只开一个无头浏览器够用，开微信/网易云建议 6~8g
+    pids_limit: 4096    # 微信/浏览器一起开，512 个线程不够，会 SIGTRAP 崩
+    shm_size: 1g        # Chromium 用 /dev/shm 放页面，默认 64MB 一开大网页就崩
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # ---- 再开一台给第二个人/第二个 Agent 用：复制上面整块，改这几处 ----
+  # service 名、container_name、image 名都要换一个；PC_OWNER 换个标签；
+  # PC_TOKEN 换一个不一样的环境变量名（比如 PC_TOKEN_2）；
+  # 端口换一组没被占的（比如 8702、6081）；卷名、网名也都要各自独立，不能共用。
+
+volumes:
+  pc-home:
+
+networks:
+  pc-net:
