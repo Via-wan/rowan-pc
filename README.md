@@ -31,12 +31,12 @@ Docker 容器 pc（非 root，独立卷 + 独立网络）
 ## 五步搭建
 
 1. **装 Docker**：桌面系统装 Docker Desktop；Linux 直接装 `docker` + `docker compose` 插件。
-2. **拿到代码**：把这个仓库的 `pc/` 目录整个拷到电脑上能找到的地方。
+2. **拿到代码**：把这个仓库整个拷到电脑上能找到的地方（`server.js`、`docker-compose.yml` 等都直接在仓库根目录，没有单独的 `pc/` 子目录）。
 3. **生成一把钥匙**：随便用什么方式生成一串够长够随机的字符串（`openssl rand -hex 32` 或类似工具都行，至少 24 位）。把 `.env.example` 复制一份改名叫 `.env`，填入：
    ```
    PC_TOKEN=刚生成的那串
    ```
-4. **开机**：在 `pc` 目录下敲 `docker compose up -d --build`（第一次要下载、编译，几分钟）。跑完验一下：
+4. **开机**：在仓库根目录（`docker-compose.yml` 所在的那个目录）下敲 `docker compose up -d --build`（第一次要下载、编译，几分钟）。跑完验一下：
    ```
    curl http://127.0.0.1:8701/health
    ```
@@ -63,6 +63,8 @@ Docker 容器 pc（非 root，独立卷 + 独立网络）
   curl -s -H "Authorization: Bearer $PC_TOKEN" \
     "https://your-pc.example.com/inbox?after=0"
   ```
+  支持分页：带 `limit`（默认 50，上限 500）控制每页条数；返回里的 `cursor` 是这页最后一条的 id，`has_more` 为
+  `true` 说明还有下一页——拿 `cursor` 当下次的 `after` 继续翻，直到 `has_more` 变 `false` 为止，避免积压太多时漏掉旧消息。
 - **长连接 `/inbox/stream`**（SSE）：一有新记录就立刻推一个 `new` 事件，告诉你「该去 `/inbox` 拿了」；每 25 秒发��次心跳，防止网关/隧道把看起来空闲的连接悄悄掐断。断线后按退避重连，重连期间靠轮询兜底。
   ```bash
   curl -N -H "Authorization: Bearer $PC_TOKEN" \

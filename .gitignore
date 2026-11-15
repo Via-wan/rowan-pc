@@ -1,0 +1,20 @@
+# 密钥：照 .env.example 抄出来的 .env 不能进仓库
+.env
+.env.*
+!.env.example
+
+# 依赖
+node_modules/
+.npm-global/
+
+# 日志、运行时产生的东西
+*.log
+*.log.*
+.cache/
+
+# 备份
+*.bak
+*.bak-*
+*.bak.*
+
+.DS_Store

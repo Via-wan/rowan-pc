@@ -251,22 +251,44 @@ async function toolRead(args) {
       .map((d) => d.name + (d.isDirectory() ? '/' : ''));
     return { text: `${p} 是个目录（${names.length} 项）：\n${names.join('\n') || '（空的）'}` };
   }
-  const head = Buffer.alloc(16);
-  try { const fd = fs.openSync(p, 'r'); fs.readSync(fd, head, 0, 16, 0); fs.closeSync(fd); } catch {}
-  const mime = imageType(head);
-  if (mime) {
-    if (st.size > IMG_READ_MAX) return { text: `${p} 是图片，但有 ${Math.round(st.size / 1048576)}MB，太大了。先用 run 跑 convert 缩一下再读。`, isError: true };
-    return readImage(p, fs.readFileSync(p), mime);
+  // 先 stat 再按需读：不管文件多大，只读要看的那一段，不整份塞进内存
+  let fd;
+  try { fd = fs.openSync(p, 'r'); } catch (e) { return { text: `打不开：${e.message}`, isError: true }; }
+  try {
+    const headLen = Math.min(16, st.size);
+    const head = Buffer.alloc(headLen);
+    if (headLen) fs.readSync(fd, head, 0, headLen, 0);
+    const mime = imageType(head);
+    if (mime) {
+      if (st.size > IMG_READ_MAX) return { text: `${p} 是图片，但有 ${Math.round(st.size / 1048576)}MB，太大了。先用 run 跑 convert 缩一下再读。`, isError: true };
+      return readImage(p, fs.readFileSync(p), mime);
+    }
+    // 判断是不是二进制只看开头一段，不管文件多大都不整份读
+    const sniffLen = Math.min(st.size, 8000);
+    const sniff = Buffer.alloc(sniffLen);
+    if (sniffLen) fs.readSync(fd, sniff, 0, sniffLen, 0);
+    if (sniff.includes(0)) {
+      return { text: `${p} 是二进制文件（${st.size} 字节），读不成文字。要看内容用 run 跑 file / xxd / python。` };
+    }
+    if (st.size === 0) return { text: '（空文件）' };
+    const from = Math.max(0, Number(args.offset_chars) || 0);
+    if (from >= st.size) return { text: `${p} 只有 ${st.size} 字节，offset_chars 超出文件长度了。` };
+    // UTF-8 一个字符最多 4 字节，多读一点再按字符数截断；读的量跟 offset 无关，
+    // 始终只是 READ_MAX 这一档，不会因为文件大就吃更多内存
+    const wantBytes = Math.min(st.size - from, READ_MAX * 4);
+    const buf = Buffer.alloc(wantBytes);
+    const n = fs.readSync(fd, buf, 0, wantBytes, from);
+    const s = buf.subarray(0, n).toString('utf8');
+    const piece = s.slice(0, READ_MAX);
+    const consumedBytes = Buffer.byteLength(piece, 'utf8');
+    const hasMore = from + consumedBytes < st.size;
+    const more = hasMore
+      ? `\n…（文件有 ${st.size} 字节，这次只读了一段，offset_chars 设成 ${from + consumedBytes} 接着读）`
+      : '';
+    return { text: piece + more };
+  } finally {
+    try { fs.closeSync(fd); } catch {}
   }
-  const buf = fs.readFileSync(p);
-  if (buf.subarray(0, 8000).includes(0)) {
-    return { text: `${p} 是二进制文件（${buf.length} 字节），读不成文字。要看内容用 run 跑 file / xxd / python。` };
-  }
-  const s = buf.toString('utf8');
-  const from = Math.max(0, Number(args.offset_chars) || 0);
-  const piece = s.slice(from, from + READ_MAX);
-  const more = from + READ_MAX < s.length ? `\n…（还有 ${s.length - from - READ_MAX} 字，offset_chars 设成 ${from + READ_MAX} 接着读）` : '';
-  return { text: piece + more };
 }
 
 function toolWrite(args) {
@@ -438,7 +460,13 @@ async function readImage(p, buf, mime) {
 // 你的后端每隔一段时间带钥匙来问一次「after 之后有没有新通知」，有就去叫醒你。
 // 不做成 MCP 工具：这是后端自己来拿的，不经过 Agent 的手，也不算它的条数。
 // last 是文件里最大的 id——后端刚启动时拿它当起点，不把旧通知当新的再敲一遍。
-function readInbox(after) {
+const INBOX_PAGE_DEFAULT = 50;
+const INBOX_PAGE_MAX = 500;
+
+// after：游标，上次见过的最大 id；limit：这页最多给几条（默认 50，上限 500）。
+// 以前是掂最后 50 条，积压超过 50 条就把前面部分漏掉了。
+// 现在按 id 从小到大只给下一页，返回的 cursor/has_more 让客户端能一页页接下去，直到补完为止。
+function readInbox(after, limit) {
   let lines = [];
   try { lines = fs.readFileSync(NOTIFY_LOG, 'utf8').split('\n'); } catch {}
   const all = [];
@@ -449,8 +477,13 @@ function readInbox(after) {
       if (Number.isFinite(r.id)) all.push(r);
     } catch {}
   }
+  all.sort((a, b) => a.id - b.id);
   const last = all.reduce((m, r) => Math.max(m, r.id), 0);
-  const items = all.filter((r) => r.id > after).slice(-50);
+  const pending = all.filter((r) => r.id > after);
+  const pageSize = Math.max(1, Math.min(INBOX_PAGE_MAX, Number(limit) || INBOX_PAGE_DEFAULT));
+  const items = pending.slice(0, pageSize);
+  const cursor = items.length ? items[items.length - 1].id : after;
+  const hasMore = pending.length > items.length;
   let listening = false;
   try { listening = Date.now() - fs.statSync(path.join(NOTIFY_DIR, 'alive')).mtimeMs < NOTIFY_ALIVE_MS; } catch {}
   // 真正管用的是 unreadd（微信、抖音、小红书都不弹通知）：它活着才算有人守着
@@ -460,7 +493,7 @@ function readInbox(after) {
     if (w && Date.now() - Number(w.at) < NOTIFY_ALIVE_MS) watch = { wechat: String(w.wechat || ''), web: Array.isArray(w.web) ? w.web.map(String) : [] };
   } catch {}
   if (watch) listening = true;
-  return { ok: true, owner: OWNER || null, last, listening, watch, items };
+  return { ok: true, owner: OWNER || null, last, cursor, has_more: hasMore, listening, watch, items };
 }
 
 // ---------- 通知：/inbox/stream（实时推送）----------
@@ -657,8 +690,7 @@ function send(res, code, obj, headers = {}) {
 }
 
 function createServer() {
-  return http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://x');
+  function route(req, res, url) {
     // 健康探测不要钥匙：你的后端可以隔一会儿敲一下，只回「活着、是谁的」，别的一概不说
     if (req.method === 'GET' && url.pathname === '/health') {
       return send(res, 200, { ok: true, owner: OWNER || null, version: VERSION });
@@ -671,12 +703,12 @@ function createServer() {
     if (url.pathname === '/inbox') {
       if (!authed(req)) return send(res, 401, { error: 'unauthorized' });
       if (req.method !== 'GET') return send(res, 405, { error: 'GET only' }, { Allow: 'GET' });
-      return send(res, 200, readInbox(Number(url.searchParams.get('after')) || 0));
+      return send(res, 200, readInbox(Number(url.searchParams.get('after')) || 0, Number(url.searchParams.get('limit'))));
     }
     if (url.pathname === '/file' || url.pathname === '/screen') {
       if (!authed(req)) return send(res, 401, { error: 'unauthorized' });
       if (req.method !== 'GET') return send(res, 405, { error: 'GET only' }, { Allow: 'GET' });
-      if (url.pathname === '/screen') return sendScreen(res).catch((e) => send(res, 500, { error: e.message }));
+      if (url.pathname === '/screen') return sendScreen(res).catch((e) => { try { send(res, 500, { error: e.message }); } catch {} });
       return sendFile(res, url);
     }
     if (url.pathname !== '/mcp') return send(res, 404, { error: 'not found' });
@@ -685,24 +717,61 @@ function createServer() {
     let raw = '';
     let tooBig = false;
     req.on('data', (d) => {
-      raw += d;
-      if (raw.length > WRITE_MAX * 2) { tooBig = true; req.destroy(); }
+      try {
+        raw += d;
+        if (raw.length > WRITE_MAX * 2) { tooBig = true; req.destroy(); }
+      } catch { tooBig = true; try { req.destroy(); } catch {} }
     });
     req.on('end', async () => {
-      if (tooBig) return;
-      let msg;
-      try { msg = JSON.parse(raw); } catch { return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON 解析不了' } }); }
-      if (Array.isArray(msg)) {
-        const out = (await Promise.all(msg.map(handleRpc))).filter(Boolean);
-        return out.length ? send(res, 200, out) : send(res, 202, null);
+      try {
+        if (tooBig) return;
+        let msg;
+        try { msg = JSON.parse(raw); } catch { return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON 解析不了' } }); }
+        const safeRpc = (m) => handleRpc(m).catch((e) => ({ jsonrpc: '2.0', id: (m && m.id) ?? null, error: { code: -32603, message: e.message } }));
+        if (Array.isArray(msg)) {
+          const out = (await Promise.all(msg.map(safeRpc))).filter(Boolean);
+          return out.length ? send(res, 200, out) : send(res, 202, null);
+        }
+        const out = await safeRpc(msg);
+        return out ? send(res, 200, out) : send(res, 202, null);
+      } catch (e) {
+        try { send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32603, message: `处理坏了：${e.message}` } }); } catch {}
       }
-      const out = await handleRpc(msg);
-      return out ? send(res, 200, out) : send(res, 202, null);
     });
+  }
+
+  const server = http.createServer((req, res) => {
+    // 畸形请求、客户端半路断线都会让 req/res 这两个流报 error；没人接的话会冒成未接的异常，
+    // 直接把进程带崩——这儿接住，最多丢这一条请求，服务继续活着。
+    req.on('error', () => { try { res.destroy(); } catch {} });
+    res.on('error', () => {});
+    let url;
+    try {
+      url = new URL(req.url, 'http://x');
+    } catch (e) {
+      return send(res, 400, { error: `请求行解析不了：${e.message}` });
+    }
+    try {
+      route(req, res, url);
+    } catch (e) {
+      try { send(res, 400, { error: `请求处理出错：${e.message}` }); } catch {}
+    }
   });
+  // 协议级别的坏请求（断头的 chunked、离谱的 header 等）Node 自己的 HTTP 解析器就拒了，
+  // 会走这儿而不是走到上面的 request 回调；不接的话默认行为也是回 400 再断开，
+  // 接上只是让回包更干净，顺手避免这条路子变成没人接的异常。
+  server.on('clientError', (err, socket) => {
+    try { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {}
+    try { socket.destroy(); } catch {}
+  });
+  return server;
 }
 
 if (require.main === module) {
+  // 兜底：不管哪儿漏接了异常（某个工具跑出同步异常、某个 Promise 没人 catch），
+  // 都只打一行日志，绝不让进程退出——这是常驻服务，退出就是整台小电脑挂了。
+  process.on('uncaughtException', (e) => { console.error('没接住的异常（进程继续活着）：', (e && e.stack) || e); });
+  process.on('unhandledRejection', (e) => { console.error('没接住的 promise 异常（进程继续活着）：', e); });
   if (TOKEN.length < 24) die('PC_TOKEN 没设或者太短（至少 24 个字符）。不存在「先不设钥匙跑着」这一说。');
   if (!OWNER) die('PC_OWNER 没设（随便起个身份标签，比如 owner1）。');
   try { fs.mkdirSync(HOME, { recursive: true }); } catch {}

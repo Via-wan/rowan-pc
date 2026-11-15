@@ -44,6 +44,22 @@ const SITE_NAME = { 'douyin.com': '抖音', 'xiaohongshu.com': '小红书' };
 // 微信主窗口左边那一竖条有多宽。4.x 的左栏大约 60 像素，多截一点。
 const STRIP_W = 80;
 
+// 自己的运行日志（desktop.sh 用 >> 接到这个路径，每 5 秒一轮，只增不减）。
+// 用 copy-truncate 而不是 rename 来轮转：rename 会让 desktop.sh 那边已经打开的 >> 描述符
+// 继续往"改名后的旧文件"里写，原路径下只会多出一个空文件，并不会真的限住大小；
+// 原地 truncate 不会打断已经打开的描述符，下一次 write 自然就从头开始。
+const RUN_LOG = path.join(HOME, '.cache', 'desktop', 'unreadd.log');
+const RUN_LOG_MAX_BYTES = 5 * 1024 * 1024;
+
+function rotateRunLog() {
+  try {
+    const st = fs.statSync(RUN_LOG);
+    if (st.size <= RUN_LOG_MAX_BYTES) return;
+    fs.copyFileSync(RUN_LOG, RUN_LOG + '.1');   // 最多留 2 份：当前这份 + 这一份老的
+    fs.truncateSync(RUN_LOG, 0);
+  } catch {}
+}
+
 // ---------- 记一条 ----------
 
 // id 跟 notifyd 一样用毫秒时间戳；两个程序往同一个文件里写，就先看看文件里最后一条是多少，比它大
@@ -458,6 +474,7 @@ function writeWatch() {
 }
 
 async function tick() {
+  rotateRunLog();
   try { wechatTick(); } catch (e) { wx.state = 'error'; console.error('微信那边出错：', e.message); }
   try { await webTick(); } catch (e) { console.error('网页那边出错：', e.message); }
   writeWatch();
@@ -478,4 +495,5 @@ module.exports = {
   isRed, redBlobs, blobKey, newBlobs, parseChildren, overlaps, siteOf,
   badgeNum, mergeBadges, webFresh, badgeText, evalIn, DETECT, WATCH, LOG,
   webTick, wechatTick, devtoolsPorts, web, wx, chatFresh, chats, keepBadges,
+  rotateRunLog, RUN_LOG, RUN_LOG_MAX_BYTES,
 };
