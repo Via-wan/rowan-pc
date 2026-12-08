@@ -20,7 +20,8 @@ RUN useradd -m -u 1001 -s /bin/bash pc \
     && echo '{"RestoreOnStartup":1,"BackgroundModeEnabled":false}' > /etc/chromium/policies/managed/session.json
 COPY --chmod=755 desktop.sh /usr/local/bin/desktop
 RUN ln -s desktop /usr/local/bin/liulanqi
-COPY server.js /opt/pc/server.js
+RUN install -d -o pc -g pc /run/pc-links
+COPY server.js network.js /opt/pc/
 
 USER pc
 ENV HOME=/home/pc \

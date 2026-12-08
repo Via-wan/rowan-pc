@@ -11,7 +11,7 @@ browser() {
   if [[ ! -e $profile/Default/Preferences && $# == 0 ]]; then
     set -- about:blank
   fi
-  setsid chromium --no-sandbox --user-data-dir="$profile" --restore-last-session \
+  setsid chromium --proxy-server=http://127.0.0.1:3128 --no-sandbox --user-data-dir="$profile" --restore-last-session \
     --no-first-run --no-default-browser-check --disable-background-networking \
     --password-store=basic --window-size=1180,720 --window-position=50,35 \
     "$@" </dev/null >>"$logs/browser.log" 2>&1 &
@@ -39,6 +39,7 @@ case "${1:-}" in
     trap shutdown TERM INT
     token=$PC_TOKEN
     unset PC_TOKEN
+    node /opt/pc/network.js desktop &
     rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 "$XDG_RUNTIME_DIR/bus" "$profile"/Singleton{Lock,Cookie,Socket}
     Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset &
     until xdpyinfo >/dev/null 2>&1; do sleep 0.1; done

@@ -10,13 +10,17 @@ Mac 先打开 Docker Desktop。在仓库目录执行：
 ./rowan-pc up
 ```
 
-脚本在首次运行时用 OpenSSL 生成 32 字节随机钥匙，存在本地 `.env`（权限 600）。以后沿用原钥匙。镜像只复制服务和桌面脚本。构建默认用 Docker Hub 的 `node:22-bookworm-slim` 和 `deb.debian.org`。若所在网络需要国内源，可单独执行：
+脚本在首次运行时用 OpenSSL 生成 32 字节随机钥匙，存在本地 `.env`（权限 600）。以后沿用原钥匙。镜像只复制服务、网络和桌面脚本。构建默认用 Docker Hub 的 `node:22-bookworm-slim` 和 `deb.debian.org`。若所在网络需要国内源，可单独执行：
 
 ```sh
 docker compose build --build-arg BASE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim --build-arg APT_MIRROR=mirrors.ustc.edu.cn && docker compose up -d --wait
 ```
 
-项目名、容器名和主机名都是 `rowan-pc`，服务名 `pc`。服务以普通用户 pc（1001）运行，撤掉所有 Linux capabilities，禁止提权。Chromium 沿用上游的 `--no-sandbox`，隔离依靠容器。独立的 Docker 网络可以上网，发布的两个端口只听 Mac 回环地址。容器网络仍可能访问 Mac 主动提供的网络服务。
+项目名、容器名和主机名都是 `rowan-pc`，服务名 `pc`。服务以普通用户 pc（1001）运行，撤掉所有 Linux capabilities，禁止提权。Chromium 沿用上游的 `--no-sandbox`，隔离依靠容器。桌面容器使用 `network_mode: none`，只有自身回环。即使清掉代理变量、自己开套接字，也没有通往 Mac、Docker 网段或局域网的路由。
+
+浏览器和支持代理的命令行程序经 `http://127.0.0.1:3128` 上网。独立的 `gateway` 通过 Unix 套接字转发 HTTP 和 HTTPS CONNECT，使用 Google 公共 DNS 的 HTTPS 接口查询 A 记录，只连接校验过的公网 IPv4 数字地址。拒绝私网、回环、链路本地、Docker 内部域名和保留网段。IPv6、裸 TCP 直连、UDP 及不使用代理的程序无法直接上网。容器自己的本地开发服务可照常使用。
+
+出口只挂传递套接字的 `pc-links` 卷，接触不到家目录、电脑桌和 MCP 钥匙。Mac 上的 8701 和 6080 仍只听回环地址，经出口转回桌面。已有安装在仓库里执行 `git pull --rebase && ./rowan-pc up` 即可换用新配置。
 
 ## 看和接手
 

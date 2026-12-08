@@ -11,20 +11,24 @@ services:
     environment:
       PC_OWNER: rowan
       PC_TOKEN: ${PC_TOKEN:?请先运行 ./rowan-pc up}
-    ports:
-      - "127.0.0.1:${PC_PORT:-8701}:8700"
-      - "127.0.0.1:${NOVNC_PORT:-6080}:6080"
+      http_proxy: http://127.0.0.1:3128
+      https_proxy: http://127.0.0.1:3128
+      HTTP_PROXY: http://127.0.0.1:3128
+      HTTPS_PROXY: http://127.0.0.1:3128
+      no_proxy: localhost,127.0.0.1,::1
+      NO_PROXY: localhost,127.0.0.1,::1
+    network_mode: none
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8700/health && curl -fsS -o /dev/null http://127.0.0.1:6080/vnc.html"]
       interval: 5s
       timeout: 3s
       retries: 6
     volumes:
+      - pc-links:/run/pc-links
       - pc-home:/home/pc
       - type: bind
         source: ${PC_DESK:-${HOME}/Rowan/rowan-agent/desk/枝间}
         target: /home/pc/电脑桌
-    networks: [pc-net]
     cpus: 2
     mem_limit: 4g
     pids_limit: 4096
@@ -32,7 +36,22 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  gateway:
+    image: ${COMPOSE_PROJECT_NAME}
+    pull_policy: never
+    command: ["node", "/opt/pc/network.js", "gateway"]
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [pc-net]
+    volumes:
+      - pc-links:/run/pc-links
+    ports:
+      - "127.0.0.1:${PC_PORT:-8701}:8700"
+      - "127.0.0.1:${NOVNC_PORT:-6080}:6080"
+
 volumes:
+  pc-links:
   pc-home:
 networks:
   pc-net:
