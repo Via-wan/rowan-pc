@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "${1:-}" in
+  up|restore)
+    if [ ! -e .env ] && [ -z "${PC_TOKEN:-}" ]; then
+      key=$(openssl rand -hex 32)
+      (umask 077; set -C; printf 'PC_TOKEN=%s\n' "$key" > .env)
+      unset key
+    fi
+    ;;
+esac
+
+case "${1:-}" in
+  up)
+    docker compose up -d --build --wait
+    ;;
+  take|view|status) docker compose exec -T pc desktop "$1" ;;
+  backup)
+    archive=${2:?请给备份文件的绝对路径}
+    umask 077
+    set -C
+    docker compose stop pc
+    trap 'docker compose start pc' EXIT
+    # 从容器内打包，包含嵌在家目录下的电脑桌。只把字节流送回 Mac。
+    docker compose run --rm --no-deps -T pc tar -czf - . > "$archive"
+    tar -tzf "$archive" >/dev/null
+    ;;
+  restore)
+    archive=${2:?请给备份文件的绝对路径}
+    tar -tzf "$archive" >/dev/null
+    volume="${COMPOSE_PROJECT_NAME:-rowan-pc}_pc-home"
+    existing=$(docker volume ls --filter "name=^$volume$" -q)
+    if [ -n "$existing" ]; then
+      echo "已有 $volume，保留原卷，停止恢复。" >&2
+      exit 1
+    fi
+    docker compose build pc
+    docker compose run --rm --no-deps -T pc sh -ec '
+      if [ -n "$(ls -A 电脑桌)" ]; then
+        echo "电脑桌里已有文件，停止恢复。" >&2
+        exit 1
+      fi
+      tar --no-overwrite-dir --no-same-owner -xzf -
+    ' < "$archive"
+    ;;
+  *) echo '用法：./rowan-pc up | take | view | status | backup 路径 | restore 路径' >&2; exit 1 ;;
+esac

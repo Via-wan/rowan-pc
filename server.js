@@ -1,19 +1,5 @@
 #!/usr/bin/env node
-// ---------- 小电脑：给 AI Agent 用的那台常驻 Linux ----------
-//
-// 给一个 AI Agent 开一台专属的私有虚拟电脑：常驻在你自己一直开着的机器上，
-// 一人（或一个 Agent）一个 Docker 容器，这个文件就是容器里唯一常驻的东西——
-// 一个不带任何依赖的 MCP 服务，你的后端经你自己的隧道/反代连过来。
-//
-// 为什么是容器、不是直接用宿主机：宿主机上大概率还有别的东西（你自己的文件、别的服务）。
-// 容器只看得见自己那块卷（/home/pc），玩坏了删掉重建就是「恢复出厂」。
-// 隔离靠的是 docker-compose.yml 里的配置（不挂宿主机的真实盘、各自一张网、限 CPU 和内存），
-// 不靠这份代码写对。
-//
-// 这份代码只管三件事：认钥匙、把命令交给 bash、把结果交回去。
-// 「哪条命令弹给谁看、一轮几条」不在这儿管，由你自己的后端去做——
-// 闸门要握在后端那一侧，不能握在被管的机器里。
-//
+// 枝间的 MCP 和 HTTP 服务。卷和唯一的共享目录在 docker-compose.yml 里配置。
 // 环境变量：
 //   PC_OWNER   随便起的身份标签（只拿来报身份，/health 和 status 里看得见）
 //   PC_TOKEN   钥匙，至少 24 个字符；没有就不启动（不存在「先裸跑着」）
@@ -25,7 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const OWNER = String(process.env.PC_OWNER || '').trim();
 const TOKEN = String(process.env.PC_TOKEN || '').trim();
@@ -33,13 +19,7 @@ const PORT = Number(process.env.PORT || 8700);
 const HOME = path.resolve(String(process.env.PC_HOME || '/home/pc'));
 const JOBS_DIR = path.join(HOME, '.jobs');
 const LEDGER_DIR = path.join(HOME, '.ledger');
-// notifyd.py（desktop start 拉起来的）把桌面通知记在这儿，/inbox 读它
-const NOTIFY_DIR = path.join(HOME, '.notify');
-const NOTIFY_LOG = path.join(NOTIFY_DIR, 'notify.jsonl');
-const NOTIFY_ALIVE_MS = 90 * 1000;   // 它每 30 秒摸一下 alive，90 秒没摸就当没人守着
-// unreadd.js（盯红色未读角标的）每 5 秒写一次 watch.json：盯着什么、微信看不看得见
-const NOTIFY_WATCH = path.join(NOTIFY_DIR, 'watch.json');
-const VERSION = '1.5.0';
+const VERSION = '2.0.0';
 // /file 交出去的文件最多这么大：Telegram 的 bot 一次最多收 50MB，再大取过去也发不出去
 const FILE_OUT_MAX = 50 * 1024 * 1024;
 
@@ -330,9 +310,6 @@ function toolStatus() {
 }
 
 // ---------- 图片：screenshot 和 read_file 共用 ----------
-// 小电脑里开了微信一类的桌面程序，要看屏幕。以前截图只能存成文件，文件在小电脑上，调用方看不见；
-// 现在按 MCP 的 image 类型交回去，那边的模型直接就是一张图。
-// 屏幕是 desktop start 起的 Xvfb（DISPLAY 在 Dockerfile 里钉成 :99）。
 const IMG_TIMEOUT_MS = 15000;
 const IMG_MAX = 1024 * 1024;           // 交回去的图超过这么大就先缩：太大的图那边会拒
 const IMG_READ_MAX = 50 * 1024 * 1024; // read_file 读图最多读这么大的文件
@@ -352,7 +329,7 @@ function execBuf(cmd, args, input) {
   });
 }
 
-// 认图看文件头，不看扩展名：改���名的图也认得出，叫 .png 的文本也不会被当成图
+// 认图看文件头，不看扩展名：改过名的图也认得出，叫 .png 的文本也不会被当成图
 function imageType(buf) {
   if (buf.length >= 8 && buf.toString('latin1', 0, 8) === '\x89PNG\r\n\x1a\n') return 'image/png';
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
@@ -408,7 +385,7 @@ async function toolScreenshot(args) {
   const shot = await execBuf('import', ['-display', display, '-window', 'root', 'png:-']);
   if (shot.code !== 0 || imageType(shot.buf) !== 'image/png') {
     return {
-      text: `屏幕没开，先 desktop start（${display} 上截不到图${shot.err ? `：${shot.err.slice(0, 200)}` : ''}）`,
+      text: `截不到屏幕（${display}${shot.err ? `：${shot.err.slice(0, 200)}` : ''}）`,
       isError: true,
     };
   }
@@ -429,11 +406,9 @@ async function toolScreenshot(args) {
   const y0 = crop ? crop.y : 0;
   const pct = `${Math.round(img.scale * 1000) / 10}%`;
   const what = crop ? `截的是 (${x0},${y0}) 起 ${crop.w}x${crop.h} 这一块` : '截的是整块屏幕';
-  let coord;
-  if (img.scale === 1 && !crop) coord = '图上的像素坐���就是 xdotool mousemove 的坐标。';
-  else if (img.scale === 1) coord = `图上的 (px,py) 对应屏幕 (${x0}+px, ${y0}+py)，xdotool 用屏幕坐标。`;
-  else coord = `图缩到了 ${pct}（${img.scale < scale ? '超过 1MB 自动缩的' : '按你给的 scale'}）：`
-    + `图上的 (px,py) 对应屏幕 (${x0}+px/${+img.scale.toFixed(4)}, ${y0}+py/${+img.scale.toFixed(4)})，xdotool 用屏幕坐标。`;
+  const size = await imageSize(img.buf);
+  const frame = [x0, y0, crop?.w ?? screen.w, crop?.h ?? screen.h, size.w, size.h].join(',');
+  let coord = `用图上坐标调用 input，带上 frame="${frame}"。`;
   if (img.mime === 'image/jpeg' && args.format !== 'jpeg') coord += 'PNG 超过 1MB，自动换成了 jpeg，小字可能有点糊，看不清就用 region 截一小块。';
   ledger('截图', `${display}${crop ? ` 区域 ${x0},${y0},${crop.w},${crop.h}` : ''}${img.scale < 1 ? ` 缩到 ${pct}` : ''}`);
   return {
@@ -442,7 +417,66 @@ async function toolScreenshot(args) {
   };
 }
 
-// read_file 碰到图片：按 image 类型交回去，不再说「读不成文字」
+// frame 保存截图的原始范围和实际输出尺寸，裁剪、自动压缩和取整都按这一张算。
+function point(x, y, frame) {
+  if (!Number.isInteger(x) || !Number.isInteger(y)) throw new Error('请给整数坐标 x、y');
+  if (!frame) return [x, y];
+  const [left, top, width, height, cols, rows] = frame.split(',').map(Number);
+  return [left + Math.floor(x * width / cols), top + Math.floor(y * height / rows)];
+}
+
+async function toolInput(args) {
+  const { action, frame } = args;
+  const move = (x, y) => ['mousemove', ...point(x, y, frame)];
+  let commands;
+  switch (action) {
+    case 'move':
+      commands = move(args.x, args.y);
+      break;
+    case 'click':
+    case 'right':
+    case 'double':
+      commands = [...move(args.x, args.y), 'click'];
+      if (action === 'double') commands.push('--repeat', 2, '--delay', 90);
+      commands.push(action === 'right' ? 3 : 1);
+      break;
+    case 'drag': {
+      const [x, y] = point(args.x, args.y, frame);
+      const [endX, endY] = point(args.to_x, args.to_y, frame);
+      commands = ['mousemove', x, y, 'mousedown', 1];
+      for (let i = 1; i <= 12; i++) {
+        commands.push('sleep', 0.02, 'mousemove',
+          Math.round(x + (endX - x) * i / 12), Math.round(y + (endY - y) * i / 12));
+      }
+      commands.push('mouseup', 1);
+      break;
+    }
+    case 'scroll': {
+      const ticks = args.ticks ?? 3;
+      commands = args.x == null ? [] : move(args.x, args.y);
+      commands.push('click', '--repeat', Math.abs(ticks), ticks < 0 ? 4 : 5);
+      break;
+    }
+    case 'key':
+      commands = ['key', '--clearmodifiers', args.key];
+      break;
+    case 'type':
+      // xclip 在后台持有剪贴板，不能让它继承输出管道，否则要等下次复制才会返回。
+      execFileSync('xclip', ['-selection', 'clipboard', '-in'], {
+        input: args.text, env: childEnv(), stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      commands = ['key', '--clearmodifiers', 'ctrl+v'];
+      break;
+    default:
+      throw new Error('请选一个 input 动作');
+  }
+  const result = await execBuf('xdotool', commands.map(String));
+  if (result.code !== 0) throw new Error(result.err || '动作失败');
+  if (!args.screenshot) return { text: '好了。' };
+  await new Promise(resolve => setTimeout(resolve, 200));
+  return toolScreenshot({});
+}
+
 async function readImage(p, buf, mime) {
   let img;
   try { img = await fitImage(buf, mime); }
@@ -454,87 +488,6 @@ async function readImage(p, buf, mime) {
     : `${p}（原图 ${mime} ${Math.round(buf.length / 1024)}KB 超过 1MB${mime === 'image/gif' ? '或是动图' : ''}，`
       + `缩到 ${Math.round(img.scale * 100)}% 的 ${img.mime}${dims ? ` ${dims}` : ''} 再给你${mime === 'image/gif' ? '，动图只给第一帧' : ''}）`;
   return { text: note, image: { data: img.buf.toString('base64'), mimeType: img.mime } };
-}
-
-// ---------- 通知：/inbox ----------
-// 你的后端每隔一段时间带钥匙来问一次「after 之后有没有新通知」，有就去叫醒你。
-// 不做成 MCP 工具：这是后端自己来拿的，不经过 Agent 的手，也不算它的条数。
-// last 是文件里最大的 id——后端刚启动时拿它当起点，不把旧通知当新的再敲一遍。
-const INBOX_PAGE_DEFAULT = 50;
-const INBOX_PAGE_MAX = 500;
-
-// after：游标，上次见过的最大 id；limit：这页最多给几条（默认 50，上限 500）。
-// 以前是掂最后 50 条，积压超过 50 条就把前面部分漏掉了。
-// 现在按 id 从小到大只给下一页，返回的 cursor/has_more 让客户端能一页页接下去，直到补完为止。
-function readInbox(after, limit) {
-  let lines = [];
-  try { lines = fs.readFileSync(NOTIFY_LOG, 'utf8').split('\n'); } catch {}
-  const all = [];
-  for (const l of lines) {
-    if (!l.trim()) continue;
-    try {
-      const r = JSON.parse(l);
-      if (Number.isFinite(r.id)) all.push(r);
-    } catch {}
-  }
-  all.sort((a, b) => a.id - b.id);
-  const last = all.reduce((m, r) => Math.max(m, r.id), 0);
-  const pending = all.filter((r) => r.id > after);
-  const pageSize = Math.max(1, Math.min(INBOX_PAGE_MAX, Number(limit) || INBOX_PAGE_DEFAULT));
-  const items = pending.slice(0, pageSize);
-  const cursor = items.length ? items[items.length - 1].id : after;
-  const hasMore = pending.length > items.length;
-  let listening = false;
-  try { listening = Date.now() - fs.statSync(path.join(NOTIFY_DIR, 'alive')).mtimeMs < NOTIFY_ALIVE_MS; } catch {}
-  // 真正管用的是 unreadd（微信、抖音、小红书都不弹通知）：它活着才算有人守着
-  let watch = null;
-  try {
-    const w = JSON.parse(fs.readFileSync(NOTIFY_WATCH, 'utf8'));
-    if (w && Date.now() - Number(w.at) < NOTIFY_ALIVE_MS) watch = { wechat: String(w.wechat || ''), web: Array.isArray(w.web) ? w.web.map(String) : [] };
-  } catch {}
-  if (watch) listening = true;
-  return { ok: true, owner: OWNER || null, last, cursor, has_more: hasMore, listening, watch, items };
-}
-
-// ---------- 通知：/inbox/stream（实时推送）----------
-// 轮询「每隔一段时间问一次」总归有延迟，想要「有消息就立刻敲一下」可以挂一条长连接。
-// 这儿挂一条 SSE：notify.jsonl 一变（unreadd/notifyd 刚记了一条）就推一声 new，
-// 后端听到了立刻来 /inbox 拿——推的只是「有新的了」，东西还是走 /inbox 拿，起点、过滤都不用重做。
-// 每 25 秒发一句心跳：大多数隧道/网关空闲一段时间会悄悄掐线，心跳让两边都能认出「这条线还活着」
-//（吃过亏：SSE 不发心跳被网关悄悄掐断，两边都以为还连着）。
-const STREAM_BEAT_MS = 25 * 1000;
-const streams = new Set();
-let notifyWatched = false;
-
-function sse(res, event, data) {
-  try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch {}
-}
-
-function watchNotify() {
-  if (notifyWatched) return;
-  notifyWatched = true;
-  // watchFile 是定时看一眼文件的修改时间：文件还没有、被整个重写（notifyd 截短）都不怕
-  fs.watchFile(NOTIFY_LOG, { interval: 500, persistent: false }, (cur, prev) => {
-    if (!cur.size || (cur.mtimeMs === prev.mtimeMs && cur.size === prev.size)) return;
-    const last = readInbox(Number.MAX_SAFE_INTEGER).last;
-    for (const res of streams) sse(res, 'new', { last });
-  });
-}
-
-function openStream(req, res) {
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
-    'X-Accel-Buffering': 'no',
-    Connection: 'keep-alive',
-  });
-  // 一连上先报门牌和现在最大的 id：那边拿 hello 当「补问一次」，断线那会儿漏掉的也拿得回来
-  sse(res, 'hello', { owner: OWNER || null, last: readInbox(Number.MAX_SAFE_INTEGER).last });
-  streams.add(res);
-  watchNotify();
-  const beat = setInterval(() => { try { res.write(': beat\n\n'); } catch {} }, STREAM_BEAT_MS);
-  if (beat.unref) beat.unref();
-  req.on('close', () => { clearInterval(beat); streams.delete(res); });
 }
 
 // ---------- 取文件：把小电脑上的东西发出去用 ----------
@@ -571,7 +524,7 @@ async function sendScreen(res) {
   const display = String(process.env.DISPLAY || ':99');
   const shot = await execBuf('import', ['-display', display, '-window', 'root', 'png:-']);
   if (shot.code !== 0 || imageType(shot.buf) !== 'image/png') {
-    return send(res, 409, { error: `屏幕没开，先 desktop start（${display} 上截不到图）` });
+    return send(res, 409, { error: `截不到屏幕（${display}）` });
   }
   ledger('交出去', `屏幕截图（${Math.round(shot.buf.length / 1024)}KB，转发出去用）`);
   res.writeHead(200, {
@@ -633,8 +586,8 @@ const TOOLS = [
   },
   {
     name: 'screenshot',
-    description: '截一张小电脑虚拟屏幕（:99）的图，直接作为图片返回。屏幕要先用 desktop start 起好。'
-      + '不裁不缩时图上的像素坐标就是 xdotool 的坐标；裁了、缩了，返回的文字里会说怎么换算回屏幕坐标。'
+    description: '截一张小电脑虚拟屏幕（:99）的图，直接作为图片返回。开机就有桌面。'
+      + '不裁不缩时图上的像素坐标就是 xdotool 的坐标；裁了、缩了，把返回的 frame 交给 input 就能按图上坐标操作。'
       + '超过 1MB 会自动缩。只看不动，不算条数。',
     inputSchema: {
       type: 'object',
@@ -646,13 +599,33 @@ const TOOLS = [
     },
   },
   {
+    name: 'input',
+    description: '在你的小电脑上移动、左击、右击、双击、拖动、滚动、按键或粘贴文字。用截图上的坐标，裁过或缩过就带上那张图的 frame。screenshot: true 会顺手再截一张整屏。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['move', 'click', 'right', 'double', 'drag', 'scroll', 'key', 'type'] },
+        x: { type: 'integer', description: '图上横坐标，拖动时为起点，滚动可省略坐标' },
+        y: { type: 'integer', description: '图上纵坐标' },
+        to_x: { type: 'integer', description: '拖到这里的横坐标' },
+        to_y: { type: 'integer', description: '拖到这里的纵坐标' },
+        frame: { type: 'string', description: '截图返回的六个数，原尺寸整屏可省略' },
+        ticks: { type: 'integer', description: '滚动格数，正数向下，负数向上，默认 3' },
+        key: { type: 'string', description: '按键名或组合键，例如 Return、ctrl+l、ctrl+shift+t' },
+        text: { type: 'string', description: 'type 要粘贴的文字，支持中文' },
+        screenshot: { type: 'boolean', description: '动作后截整屏，默认关闭' },
+      },
+      required: ['action'],
+    },
+  },
+  {
     name: 'status',
     description: '看看小电脑现在怎么样：硬盘、内存、后台任务。',
     inputSchema: { type: 'object', properties: {} },
   },
 ];
 
-const HANDLERS = { run: toolRun, job: toolJob, read_file: toolRead, write_file: toolWrite, screenshot: toolScreenshot, status: toolStatus };
+const HANDLERS = { run: toolRun, job: toolJob, read_file: toolRead, write_file: toolWrite, screenshot: toolScreenshot, input: toolInput, status: toolStatus };
 
 async function handleRpc(msg) {
   const { id, method, params } = msg || {};
@@ -695,16 +668,6 @@ function createServer() {
     if (req.method === 'GET' && url.pathname === '/health') {
       return send(res, 200, { ok: true, owner: OWNER || null, version: VERSION });
     }
-    if (url.pathname === '/inbox/stream') {
-      if (!authed(req)) return send(res, 401, { error: 'unauthorized' });
-      if (req.method !== 'GET') return send(res, 405, { error: 'GET only' }, { Allow: 'GET' });
-      return openStream(req, res);
-    }
-    if (url.pathname === '/inbox') {
-      if (!authed(req)) return send(res, 401, { error: 'unauthorized' });
-      if (req.method !== 'GET') return send(res, 405, { error: 'GET only' }, { Allow: 'GET' });
-      return send(res, 200, readInbox(Number(url.searchParams.get('after')) || 0, Number(url.searchParams.get('limit'))));
-    }
     if (url.pathname === '/file' || url.pathname === '/screen') {
       if (!authed(req)) return send(res, 401, { error: 'unauthorized' });
       if (req.method !== 'GET') return send(res, 405, { error: 'GET only' }, { Allow: 'GET' });
@@ -716,6 +679,7 @@ function createServer() {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST only' }, { Allow: 'POST' });
     let raw = '';
     let tooBig = false;
+    req.setEncoding('utf8');
     req.on('data', (d) => {
       try {
         raw += d;
@@ -786,4 +750,4 @@ if (require.main === module) {
   createServer().listen(PORT, () => console.log(`${OWNER} 的小电脑开着：端口 ${PORT}，家目录 ${HOME}`));
 }
 
-module.exports = { createServer, handleRpc, TOOLS, resolvePath, clip, readInbox, NOTIFY_LOG, streams };
+module.exports = { createServer, handleRpc, TOOLS, resolvePath, clip };
