@@ -299,7 +299,7 @@ function toolStatus() {
   } catch {}
   return {
     text: [
-      `这是「${OWNER}」的小电脑（服务版本 ${VERSION}）`,
+      `这是枝间（服务版本 ${VERSION}）`,
       `家目录：${HOME}（卷上，容器重建也不丢）`,
       `硬盘：${disk}`,
       `内存：空闲 ${gb(os.freemem())}${memLimit}`,
@@ -540,8 +540,7 @@ async function sendScreen(res) {
 const TOOLS = [
   {
     name: 'run',
-    description: '在你的小电脑上用 bash 跑一条命令（工作目录默认是家目录 /home/pc）。'
-      + '前台最多等 10 分钟；更长的活（下载、训练、渲染）设 background: true 放到后台，立刻返回任务号，再用 job 查。',
+    description: '在枝间里用 bash 跑一条命令，从家目录 /home/pc 开始。前台最多等 10 分钟；更久的活设 background: true，拿到任务号再用 job 看。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -555,7 +554,7 @@ const TOOLS = [
   },
   {
     name: 'job',
-    description: '看后台任务。不带 id 列出最近的；带 id 看它的状态和输出的最后一段；kill: true 停掉它。',
+    description: '看枝间里的后台任务。不带 id 列出最近的；带 id 看状态和最后一段输出；kill: true 停掉。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -567,8 +566,7 @@ const TOOLS = [
   },
   {
     name: 'read_file',
-    description: '读小电脑上的一个文本文件（给目录就列出里面有什么）。一次最多 6 万字，长的用 offset_chars 接着读。'
-      + '读到图片（png / jpg / gif / webp）直接作为图片返回，超过 1MB 会自动缩。',
+    description: '读枝间里的一个文件，给目录就列出里面有什么。一次最多 6 万字，长的用 offset_chars 接着读。图片直接给你看。',
     inputSchema: {
       type: 'object',
       properties: { path: { type: 'string' }, offset_chars: { type: 'number' } },
@@ -577,7 +575,7 @@ const TOOLS = [
   },
   {
     name: 'write_file',
-    description: '在小电脑上写一个文本文件（目录不存在会自动建）。append: true 是追加。',
+    description: '在枝间里写一个文本文件，目录不存在会自动建。append: true 是接在后面写。',
     inputSchema: {
       type: 'object',
       properties: { path: { type: 'string' }, content: { type: 'string' }, append: { type: 'boolean' } },
@@ -586,9 +584,7 @@ const TOOLS = [
   },
   {
     name: 'screenshot',
-    description: '截一张小电脑虚拟屏幕（:99）的图，直接作为图片返回。开机就有桌面。'
-      + '不裁不缩时图上的像素坐标就是 xdotool 的坐标；裁了、缩了，把返回的 frame 交给 input 就能按图上坐标操作。'
-      + '超过 1MB 会自动缩。只看不动，不算条数。',
+    description: '看一眼枝间的屏幕。不裁不缩的时候，图上的坐标就是点的位置；裁过或缩过，把返回的 frame 交给 input。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -600,7 +596,7 @@ const TOOLS = [
   },
   {
     name: 'input',
-    description: '在你的小电脑上移动、左击、右击、双击、拖动、滚动、按键或粘贴文字。用截图上的坐标，裁过或缩过就带上那张图的 frame。screenshot: true 会顺手再截一张整屏。',
+    description: '在枝间里动手：移动、点、右键、双击、拖、滚、按键，或者粘贴一段字。坐标照截图上的，带上那张图的 frame。screenshot: true 会顺手再给你看一眼屏幕。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -620,7 +616,7 @@ const TOOLS = [
   },
   {
     name: 'status',
-    description: '看看小电脑现在怎么样：硬盘、内存、后台任务。',
+    description: '看看枝间现在怎么样：硬盘、内存、后台任务。',
     inputSchema: { type: 'object', properties: {} },
   },
 ];
